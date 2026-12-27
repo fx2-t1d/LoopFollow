@@ -1,0 +1,128 @@
+name: Internal - Master build worker
+run-name: "${{ inputs.phase }} on ${{ inputs.runner }} (${{ github.ref_name }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Internal phase (use 4. Build LoopFollow for an automatic build)
+        type: choice
+        options: [validate, identifiers, certificates, build]
+        default: validate
+      runner:
+        description: Runner (normally selected by the master builder)
+        type: choice
+        options: [local, xcode-27, macos-26, macos-26-intel]
+        default: xcode-27
+      xcode-version:
+        description: Xcode version (27.0 for xcode-27, 26.x for macos-26)
+        type: string
+        default: "27.0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loopfollow-master-worker-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: ${{ inputs.phase == 'validate' }}
+    uses: ./.github/workflows/validate_secrets.yml
+    secrets: inherit
+    with:
+      runner: ${{ inputs.runner }}
+
+  identifiers:
+    if: ${{ inputs.phase == 'identifiers' }}
+    uses: ./.github/workflows/add_identifiers.yml
+    secrets: inherit
+    with:
+      runner: ${{ inputs.runner }}
+      skip-validation: true
+
+  certificates:
+    if: ${{ inputs.phase == 'certificates' }}
+    uses: ./.github/workflows/create_certs.yml
+    secrets: inherit
+    with:
+      runner: ${{ inputs.runner }}
+      skip-validation: true
+
+  build:
+    if: ${{ inputs.phase == 'build' }}
+    name: Build
+    runs-on: ${{ fromJSON(inputs.runner == 'local' && '["self-hosted","macOS","ARM64"]' || toJSON(inputs.runner || 'xcode-27')) }}
+    timeout-minutes: 90
+    steps:
+      - name: Record local Xcode
+        if: ${{ inputs.runner == 'local' }}
+        shell: bash
+        run: |
+          python3 -c 'import json, os, re, subprocess; p = subprocess.run(["/usr/bin/xcodebuild", "-version"], capture_output=True, text=True, check=False); m = re.search(r"^Xcode ([0-9]+(?:\.[0-9]+){1,2})", p.stdout, re.M) if p.returncode == 0 else None; json.dump({"xcode": m.group(1) if m else "unavailable"}, open(os.path.join(os.environ["RUNNER_TEMP"], "local-xcode.json"), "w", encoding="utf-8"))'
+      - name: Publish local Xcode report
+        if: ${{ inputs.runner == 'local' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-xcode-${{ github.job }}
+          path: ${{ runner.temp }}/local-xcode.json
+          retention-days: 1
+      - name: Select Xcode version
+        if: ${{ inputs.runner != 'local' }}
+        env:
+          XCODE_VERSION: ${{ inputs.xcode-version }}
+        run: sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+
+      - name: Checkout Repo for building
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GH_PAT }}
+          submodules: recursive
+          ref: ${{ github.ref_name }}
+
+      - name: Patch Match Tables
+        run: |
+          TABLE_PRINTER_PATH=$(ruby -e 'puts Gem::Specification.find_by_name("fastlane").gem_dir')/match/lib/match/table_printer.rb
+          if [ -f "$TABLE_PRINTER_PATH" ]; then
+            sed -i "" "/puts(Terminal::Table.new(params))/d" "$TABLE_PRINTER_PATH"
+          else
+            echo "table_printer.rb not found"
+            exit 1
+          fi
+
+      - name: Install Project Dependencies
+        run: bundle install
+
+      - name: Sync clock
+        if: ${{ inputs.runner != 'local' }}
+        run: sudo sntp -sS time.windows.com
+
+      - name: Fastlane Build & Archive
+        run: bundle exec fastlane build_LoopFollow
+        env:
+          TEAMID: ${{ secrets.TEAMID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+          FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+          FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Fastlane upload to TestFlight
+        run: bundle exec fastlane release
+        env:
+          TEAMID: ${{ secrets.TEAMID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+          FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+          FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Upload build log, IPA and Symbol artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-artifacts
+          path: |
+            artifacts
+            buildlog
