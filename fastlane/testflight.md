@@ -151,6 +151,8 @@ Once a year, you will get an email from Apple indicating your certificate will e
     * Add them in [Users and Access](https://appstoreconnect.apple.com/access/users) on App Store Connect.
     * Add them to your TestFlight Internal Testing group.
 
+For the local Mac runner, the internal master build worker can install SwiftFormat on the external `DevStorage` volume: select phase `install-swiftformat` and runner `local`. The volume must be mounted and writable by the runner. Local builds use the installed version when it matches the version pinned in `BuildTools/Package.swift`; otherwise they use Swift Package Manager, as hosted runners do. When the pinned version changes, update the installer's version and release checksum before reinstalling.
+
 ## TestFlight and Deployment Details
 
 For more details, please refer to [LoopDocs: TestFlight Overview](https://loopkit.github.io/loopdocs/browser/tf-users) and [LoopDocs: Install on Phone](https://loopkit.github.io/loopdocs/browser/phone-install/)

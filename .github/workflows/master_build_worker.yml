@@ -7,7 +7,7 @@ on:
       phase:
         description: Internal phase (use 4. Build LoopFollow for an automatic build)
         type: choice
-        options: [validate, identifiers, certificates, build]
+        options: [validate, identifiers, certificates, build, install-swiftformat]
         default: validate
       runner:
         description: Runner (normally selected by the master builder)
@@ -49,6 +49,47 @@ jobs:
     with:
       runner: ${{ inputs.runner }}
       skip-validation: true
+
+  install-swiftformat:
+    if: ${{ inputs.phase == 'install-swiftformat' && inputs.runner == 'local' }}
+    name: Install SwiftFormat on local runner
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 15
+    steps:
+      - name: Install pinned SwiftFormat
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=0.56.1
+          target_dir="/Volumes/DevStorage/LoopFollow/tools/swiftformat/$version"
+          target="$target_dir/swiftformat"
+          if ! mount | grep -F ' on /Volumes/DevStorage (' > /dev/null; then
+            echo "::error::DevStorage is not mounted."
+            exit 1
+          fi
+          mkdir -p "$target_dir"
+          if [ -e "$target" ]; then
+            if [ -x "$target" ] && [ "$("$target" --version)" = "$version" ]; then
+              echo "SwiftFormat $version is already installed."
+              exit 0
+            fi
+            echo "::error::An unexpected file already exists at $target; refusing to overwrite it."
+            exit 1
+          fi
+          staging=$(mktemp -d "$target_dir/.install.XXXXXX")
+          trap 'rm -f "$staging/swiftformat.zip" "$staging/swiftformat"; rmdir "$staging"' EXIT
+          curl --fail --location --silent --show-error --connect-timeout 20 --max-time 180 --retry 2 \
+            -o "$staging/swiftformat.zip" \
+            "https://github.com/swiftformat/SwiftFormat/releases/download/$version/swiftformat.zip"
+          echo "4aae3266a12c76633f372dd1b0b3f7529037d982f2cabfbe09b7d27c185f48fa  $staging/swiftformat.zip" | shasum -a 256 -c
+          unzip -p "$staging/swiftformat.zip" swiftformat > "$staging/swiftformat"
+          chmod 755 "$staging/swiftformat"
+          if [ "$("$staging/swiftformat" --version)" != "$version" ]; then
+            echo "::error::Downloaded SwiftFormat has an unexpected version."
+            exit 1
+          fi
+          mv "$staging/swiftformat" "$target"
+          echo "Installed SwiftFormat $version at $target"
 
   build:
     if: ${{ inputs.phase == 'build' }}
@@ -101,6 +142,7 @@ jobs:
       - name: Fastlane Build & Archive
         run: bundle exec fastlane build_LoopFollow
         env:
+          LOOPFOLLOW_SWIFTFORMAT_DIR: ${{ inputs.runner == 'local' && '/Volumes/DevStorage/LoopFollow/tools/swiftformat' || '' }}
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
           FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
